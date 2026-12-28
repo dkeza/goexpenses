@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,10 @@ const (
 	loginRateLimitWindow          = 15 * time.Minute
 	loginIPRateLimit              = 30
 	loginAccountRateLimit         = 5
+	loginUserRateLimit            = 100
+	changePasswordRateLimitWindow = 15 * time.Minute
+	changePasswordIPRateLimit     = 30
+	changePasswordUserRateLimit   = 10
 	passwordResetRateLimitWindow  = time.Hour
 	passwordResetIPRateLimit      = 10
 	passwordResetAccountRateLimit = 3
@@ -119,7 +124,26 @@ func rateLimitIdentifierKey(endpoint, field, value string) string {
 }
 
 func rateLimitIPKey(endpoint string, c echo.Context) string {
-	return endpoint + ":ip:" + c.RealIP()
+	return endpoint + ":ip:" + rateLimitClient(c.RealIP())
+}
+
+// rateLimitClient returns the address that a client is counted under. One
+// IPv6 client usually controls a whole /64 network, so all its addresses
+// count as one; otherwise every request could come from a fresh address.
+func rateLimitClient(ip string) string {
+	address, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	address = address.Unmap().WithZone("")
+	if address.Is4() {
+		return address.String()
+	}
+	network, err := address.Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return network.String()
 }
 
 func clientIPExtractor() echo.IPExtractor {
@@ -133,17 +157,32 @@ func clientIPExtractor() echo.IPExtractor {
 }
 
 // loginAccountKey limits password guesses for one user name from one client
-// address. Keying by user name alone would let anyone who knows a user name
-// lock that user out of signing in.
+// address. A limit this low keyed by user name alone would let anyone who
+// knows a user name lock that user out of signing in.
 func loginAccountKey(c echo.Context, username string) string {
-	return rateLimitIdentifierKey("login", "username", username) + ":ip:" + c.RealIP()
+	return rateLimitIdentifierKey("login", "username", username) + ":ip:" + rateLimitClient(c.RealIP())
 }
 
 func loginRateLimitRules(c echo.Context) []rateLimitRule {
 	return []rateLimitRule{
 		{key: rateLimitIPKey("login", c), limit: loginIPRateLimit, window: loginRateLimitWindow},
 		{key: loginAccountKey(c, c.FormValue("username")), limit: loginAccountRateLimit, window: loginRateLimitWindow},
+		// Guesses for one user name spread over many networks. The limit is
+		// high so that locking a user out takes many networks as well.
+		{key: rateLimitIdentifierKey("login", "username", c.FormValue("username")), limit: loginUserRateLimit, window: loginRateLimitWindow},
 	}
+}
+
+// changePasswordRateLimitRules limits guesses of a signed-in user's current
+// password and the password hashing that a client can cause.
+func changePasswordRateLimitRules(c echo.Context) []rateLimitRule {
+	rules := []rateLimitRule{
+		{key: rateLimitIPKey("change-password", c), limit: changePasswordIPRateLimit, window: changePasswordRateLimitWindow},
+	}
+	if data, ok := c.Get("data").(*util.Data); ok && data.User.Id != 0 {
+		rules = append(rules, rateLimitRule{key: "change-password:user:" + strconv.Itoa(data.User.Id), limit: changePasswordUserRateLimit, window: changePasswordRateLimitWindow})
+	}
+	return rules
 }
 
 func passwordResetRateLimitRules(c echo.Context) []rateLimitRule {
@@ -204,7 +243,7 @@ func rateLimitMiddleware(limiter *requestLimiter, rules func(echo.Context) []rat
 				c.Response().Header().Set("Retry-After", strconv.Itoa(seconds))
 				if data, ok := c.Get("data").(*util.Data); ok && c.Echo().Renderer != nil {
 					data.RateLimitRetryAfter = seconds
-					data.RateLimitBackURL = rateLimitBackURL(c.Path())
+					data.RateLimitBackURL = rateLimitBackURL(c.Path(), data.User.Id != 0)
 					return c.Render(http.StatusTooManyRequests, "rate-limit", data)
 				}
 				return echo.NewHTTPError(http.StatusTooManyRequests, "too many requests; please try again later")
@@ -214,12 +253,18 @@ func rateLimitMiddleware(limiter *requestLimiter, rules func(echo.Context) []rat
 	}
 }
 
-func rateLimitBackURL(path string) string {
+func rateLimitBackURL(path string, signedIn bool) string {
 	switch path {
 	case "/register":
 		return "/register"
 	case "/resend-verification":
 		return "/resend-verification"
+	case "/changepassword":
+		// Without a sign-in the form is only usable from the e-mailed link.
+		if !signedIn {
+			return "/reset"
+		}
+		return "/changepassword"
 	case "/reset":
 		return "/reset"
 	case "/accounts/members/invite":

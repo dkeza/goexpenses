@@ -20,6 +20,8 @@ const (
 	passwordResetDuration        = 2 * time.Hour
 	passwordResetRequestInterval = 15 * time.Minute
 	passwordResetResponseMessage = "If the E-Mail exists, a reset link has been sent."
+
+	revokePasswordResetsQuery = `UPDATE passwordresets SET done = 1 WHERE done = 0 AND email = (SELECT email FROM users WHERE id = $1)`
 )
 
 func createPasswordReset(email string, now time.Time) (recipient string, token string, created bool, err error) {
@@ -84,6 +86,10 @@ func passwordResetTokenValid(token string, now time.Time) (bool, error) {
 	return reset.Id != 0, nil
 }
 
+// resetPasswordWithToken sets a new password and spends the reset token. It
+// locks the user before the token, like createPasswordReset and
+// changeOwnPassword, so they cannot deadlock. The token is therefore first
+// read without a lock to find the user, and checked again once locked.
 func resetPasswordWithToken(token, passwordHash string, now time.Time) (bool, error) {
 	tokenHash, err := util.HashPasswordResetToken(token)
 	if err != nil {
@@ -97,7 +103,7 @@ func resetPasswordWithToken(token, passwordHash string, now time.Time) (bool, er
 	defer tx.Rollback()
 
 	reset := util.PasswordReset{}
-	query := `SELECT id, email FROM passwordresets WHERE token = $1 AND created_at >= $2 AND done = 0 FOR UPDATE`
+	query := `SELECT id, email FROM passwordresets WHERE token = $1 AND created_at >= $2 AND done = 0`
 	if err = tx.Get(&reset, query, tokenHash, now.Add(-passwordResetDuration)); err != nil {
 		if errors.Is(err, stdsql.ErrNoRows) {
 			return false, nil
@@ -106,7 +112,7 @@ func resetPasswordWithToken(token, passwordHash string, now time.Time) (bool, er
 	}
 
 	user := util.User{}
-	query = `SELECT id FROM users WHERE email = $1 AND blocked_at IS NULL`
+	query = `SELECT id FROM users WHERE email = $1 AND blocked_at IS NULL FOR UPDATE`
 	if err = tx.Get(&user, query, reset.Email); err != nil {
 		if errors.Is(err, stdsql.ErrNoRows) {
 			return false, nil
@@ -114,8 +120,10 @@ func resetPasswordWithToken(token, passwordHash string, now time.Time) (bool, er
 		return false, err
 	}
 
-	query = `UPDATE passwordresets SET done = 1 WHERE token = $1 AND done = 0`
-	result, err := tx.Exec(query, tokenHash)
+	// This update locks the token and changes no row if it was spent or revoked
+	// in the meantime.
+	query = `UPDATE passwordresets SET done = 1 WHERE token = $1 AND created_at >= $2 AND done = 0`
+	result, err := tx.Exec(query, tokenHash, now.Add(-passwordResetDuration))
 	if err != nil {
 		return false, err
 	}
@@ -155,7 +163,7 @@ func resetPasswordWithToken(token, passwordHash string, now time.Time) (bool, er
 }
 
 // changeOwnPassword replaces a signed-in user's password after verifying the
-// current one and revokes every other session of that user.
+// current one and revokes every other session and open reset link of that user.
 func changeOwnPassword(userID int, currentPassword, newPasswordHash, currentSessionHash string) error {
 	storedHash, err := verifiedPasswordHash(userID, currentPassword)
 	if err != nil {
@@ -172,7 +180,10 @@ func changeOwnPassword(userID int, currentPassword, newPasswordHash, currentSess
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(deleteOtherUserSessionsQuery, userID, currentSessionHash)
+		if _, err := tx.Exec(deleteOtherUserSessionsQuery, userID, currentSessionHash); err != nil {
+			return err
+		}
+		_, err = tx.Exec(revokePasswordResetsQuery, userID)
 		return err
 	})
 }
@@ -220,6 +231,26 @@ func changePassword(c echo.Context) error {
 		return c.Redirect(http.StatusSeeOther, "/changepassword")
 	}
 
+	// Hashing is slow on purpose, so only a signed-in user or a valid reset
+	// token gets that far.
+	if token != "" {
+		if data.User.Id != 0 {
+			util.Flash(`Invalid token!`, data, 0, ``, 0)
+			return c.Redirect(http.StatusSeeOther, "/changepassword")
+		}
+		valid, err := passwordResetTokenValid(token, time.Now())
+		if err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "could not verify password reset token").SetInternal(err)
+		}
+		if !valid {
+			util.Flash(`Invalid token!`, data, 0, ``, 0)
+			return c.Redirect(http.StatusSeeOther, "/reset")
+		}
+	} else if data.User.Id == 0 {
+		util.Flash(`Invalid password!`, data, 0, ``, 0)
+		return c.Redirect(http.StatusSeeOther, "/changepassword")
+	}
+
 	passwordHash, err := util.HashPassword(password)
 	if err != nil {
 		util.Flash(`Invalid password!`, data, 0, ``, 0)
@@ -227,10 +258,6 @@ func changePassword(c echo.Context) error {
 	}
 
 	if token != "" {
-		if data.User.Id != 0 {
-			util.Flash(`Invalid token!`, data, 0, ``, 0)
-			return c.Redirect(http.StatusSeeOther, "/changepassword")
-		}
 		changed, err := resetPasswordWithToken(token, passwordHash, time.Now())
 		if err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "could not reset password").SetInternal(err)
@@ -244,11 +271,6 @@ func changePassword(c echo.Context) error {
 		}
 		util.Flash(`Saved`, data, 1, ``, 0)
 		return c.Redirect(http.StatusSeeOther, "/login")
-	}
-
-	if data.User.Id == 0 {
-		util.Flash(`Invalid password!`, data, 0, ``, 0)
-		return c.Redirect(http.StatusSeeOther, "/changepassword")
 	}
 
 	sessionHash, _ := c.Get("_id").(string)
@@ -276,7 +298,7 @@ func DefinePasswordRoutes() {
 		return c.Render(http.StatusOK, "changepassword", data)
 	})
 
-	e.POST("/changepassword", changePassword)
+	e.POST("/changepassword", changePassword, rateLimitMiddleware(publicRequestLimiter, changePasswordRateLimitRules))
 
 	e.GET("/reset", func(c echo.Context) error {
 		data := c.Get("data").(*util.Data)

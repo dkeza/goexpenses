@@ -149,14 +149,14 @@ func TestResetPasswordConsumesTokenAndDeletesSessions(t *testing.T) {
 	now := time.Date(2026, time.September, 12, 12, 0, 0, 0, time.UTC)
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, email FROM passwordresets WHERE token = $1 AND created_at >= $2 AND done = 0 FOR UPDATE")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, email FROM passwordresets WHERE token = $1 AND created_at >= $2 AND done = 0")).
 		WithArgs(tokenHash, now.Add(-passwordResetDuration)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "email"}).AddRow(7, email))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM users WHERE email = $1 AND blocked_at IS NULL")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM users WHERE email = $1 AND blocked_at IS NULL FOR UPDATE")).
 		WithArgs(email).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(userID))
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE passwordresets SET done = 1 WHERE token = $1 AND done = 0")).
-		WithArgs(tokenHash).
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE passwordresets SET done = 1 WHERE token = $1 AND created_at >= $2 AND done = 0")).
+		WithArgs(tokenHash, now.Add(-passwordResetDuration)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE passwordresets SET done = 1 WHERE email = $1 AND done = 0")).
 		WithArgs(email).
@@ -189,7 +189,7 @@ func TestResetPasswordRejectsConsumedToken(t *testing.T) {
 	now := time.Date(2026, time.September, 12, 12, 0, 0, 0, time.UTC)
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, email FROM passwordresets WHERE token = $1 AND created_at >= $2 AND done = 0 FOR UPDATE")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, email FROM passwordresets WHERE token = $1 AND created_at >= $2 AND done = 0")).
 		WithArgs(tokenHash, now.Add(-passwordResetDuration)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "email"}))
 	mock.ExpectRollback()

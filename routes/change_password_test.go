@@ -41,6 +41,9 @@ func TestChangeOwnPasswordRevokesOtherSessions(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(deleteOtherUserSessionsQuery)).
 		WithArgs(changePasswordUserID, changePasswordSessionHash).
 		WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec(regexp.QuoteMeta(revokePasswordResetsQuery)).
+		WithArgs(changePasswordUserID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
 	if err := changeOwnPassword(changePasswordUserID, changePasswordCurrent, changePasswordNewHash, changePasswordSessionHash); err != nil {

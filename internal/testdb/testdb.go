@@ -91,6 +91,8 @@ func Open(t testing.TB, options ...Option) *Database {
 	}
 	query := parsedURL.Query()
 	query.Set("search_path", schemaName)
+	// Lets a test find its own connections in pg_stat_activity.
+	query.Set("application_name", schemaName)
 	parsedURL.RawQuery = query.Encode()
 
 	testDB, err := sqlx.ConnectContext(ctx, "postgres", parsedURL.String())
