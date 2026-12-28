@@ -27,9 +27,8 @@ func Flash(message string, data *Data, success int, description string, expense_
 // not signed in after one day: they only hold a message or the language.
 func DeleteOldSessions(ctx context.Context) error {
 	currentTime := time.Now()
-	oneMonthBefore := currentTime.AddDate(0, -1, 0)
 	sql := `DELETE FROM sessions WHERE created_at < $1 OR (user_id = 0 AND created_at < $2)`
-	result, err := database.Db.ExecContext(ctx, sql, oneMonthBefore, currentTime.AddDate(0, 0, -1))
+	result, err := database.Db.ExecContext(ctx, sql, currentTime.Add(-SessionDuration), currentTime.AddDate(0, 0, -1))
 	if err != nil {
 		_ = RecordAdminEvent(ctx, AdminEvent{Kind: "session_cleanup", Status: "failed", Detail: "Database delete failed"})
 		return fmt.Errorf("delete old sessions: %w", err)

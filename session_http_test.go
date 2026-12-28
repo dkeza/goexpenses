@@ -62,7 +62,28 @@ func TestHTTPSignInWithoutSessionCreatesOne(t *testing.T) {
 	server, db := startTestApp(t)
 	user := createTestUser(t, db, "newcomer")
 	client := newTestClient(t, server)
-	client.login(user)
+	// Only the final token is sent, not one that the sign-in has replaced.
+	form := url.Values{"username": {user.username}, "password": {integrationPassword}}
+	request, err := http.NewRequest(http.MethodPost, server.URL+"/auth", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Sec-Fetch-Site", "same-origin")
+	signIn, err := client.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signIn.Body.Close()
+	sent := 0
+	for _, cookie := range signIn.Cookies() {
+		if cookie.Name == util.SessionCookieName {
+			sent++
+		}
+	}
+	if signIn.Header.Get("Location") != "/posts" || sent != 1 {
+		t.Errorf("sign-in = %d to %q with %d session cookies, want 1", signIn.StatusCode, signIn.Header.Get("Location"), sent)
+	}
 	if response := client.get("/posts"); response.status != http.StatusOK {
 		t.Fatalf("posts after sign-in = %d to %q", response.status, response.location)
 	}

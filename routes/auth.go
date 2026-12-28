@@ -76,6 +76,9 @@ const (
 	// A session waiting for the second factor is signed out (user_id = 0):
 	// the password alone never yields a signed-in session.
 	rotatePendingSessionQuery = `UPDATE sessions SET uuid = $1, user_id = 0, created_at = $2, pending_2fa_user_id = $3, pending_2fa_at = NOW(), pending_2fa_failures = 0, pending_totp_secret = NULL, pending_totp_created_at = NULL WHERE uuid = $4`
+	// The same two states for a sign-in without a session to rotate.
+	insertSessionQuery        = `INSERT INTO sessions (uuid, user_id, created_at) VALUES ($1, $2, $3)`
+	insertPendingSessionQuery = `INSERT INTO sessions (uuid, user_id, created_at, pending_2fa_user_id, pending_2fa_at) VALUES ($1, 0, $2, $3, NOW())`
 	lockLoginUserQuery        = `SELECT password, totp_enabled_at FROM users WHERE id = $1 AND blocked_at IS NULL AND email_verified = true FOR UPDATE`
 	recordLoginQuery          = `INSERT INTO admin_events (kind, status, user_id) VALUES ('auth_login', 'success', $1)`
 
@@ -144,11 +147,10 @@ type loginStart struct {
 // beginLogin turns a verified password into a session. authenticateUser
 // checks the password without a lock, so the hash is compared again under a
 // row lock: a sign-in with a password that was reset in between is refused.
-// With two-factor authentication the session only becomes pending.
+// With two-factor authentication the session only becomes pending. A visitor
+// without a session, or whose session the cleanup has just deleted, gets a new
+// one in the same transaction.
 func beginLogin(sessionHash string, user util.User) (loginStart, error) {
-	if sessionHash == "" {
-		return loginStart{}, errors.New("current session is missing")
-	}
 	token, tokenHash, err := util.NewSessionToken()
 	if err != nil {
 		return loginStart{}, err
@@ -170,12 +172,23 @@ func beginLogin(sessionHash string, user util.User) (loginStart, error) {
 		}
 		if locked.TOTPEnabledAt != nil {
 			start.Pending = true
-			return executeExactlyOne(tx, rotatePendingSessionQuery, tokenHash, time.Now(), user.Id, sessionHash)
+			now := time.Now()
+			if rotated, err := executedOne(tx, rotatePendingSessionQuery, tokenHash, now, user.Id, sessionHash); err != nil || rotated {
+				return err
+			}
+			return executeExactlyOne(tx, insertPendingSessionQuery, tokenHash, now, user.Id)
 		}
-		if err := executeExactlyOne(tx, rotateSessionQuery, tokenHash, user.Id, time.Now(), sessionHash); err != nil {
+		now := time.Now()
+		rotated, err := executedOne(tx, rotateSessionQuery, tokenHash, user.Id, now, sessionHash)
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec(recordLoginQuery, user.Id)
+		if !rotated {
+			if err := executeExactlyOne(tx, insertSessionQuery, tokenHash, user.Id, now); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(recordLoginQuery, user.Id)
 		return err
 	})
 	if err != nil {
@@ -330,10 +343,8 @@ func DefineAuthRoutes() {
 		user, err := authenticateUser(username, password)
 		start := loginStart{}
 		if err == nil {
-			sessionHash := ""
-			if sessionHash, err = currentOrNewSession(c); err == nil {
-				start, err = beginLogin(sessionHash, user)
-			}
+			sessionHash, _ := c.Get("_id").(string)
+			start, err = beginLogin(sessionHash, user)
 		}
 		if errors.Is(err, errInvalidCredentials) {
 			util.Flash(`Unknown user or invalid password!`, data, 0, "", 0)
