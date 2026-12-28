@@ -222,7 +222,7 @@ func adminEvents(c echo.Context) error {
 	view.Active = "admin"
 	view.Kind = c.QueryParam("kind")
 	switch view.Kind {
-	case "exchange_rate", "session_cleanup", "email", "auth_login", "auth_logout", "user_block", "user_unblock", "user_delete",
+	case "exchange_rate", "session_cleanup", "unverified_cleanup", "email", "auth_login", "auth_logout", "user_block", "user_unblock", "user_delete",
 		"auth_2fa_failed", "auth_2fa_recovery_used", "auth_2fa_key_error", "2fa_enabled", "2fa_disabled", "2fa_recovery_regenerated", "admin_2fa_reset":
 	default:
 		view.Kind = ""

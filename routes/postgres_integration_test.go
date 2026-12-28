@@ -136,11 +136,14 @@ func TestPostgresRegistrationLoginAndPost(t *testing.T) {
 	if err != nil || !valid {
 		t.Fatalf("fresh confirmation link = %v, %v", valid, err)
 	}
-	confirmed, err := confirmEmail(verificationToken, verificationNow)
+	if confirmed, err := confirmEmail(verificationToken, "someone-elses-password", verificationNow); !errors.Is(err, errInvalidCredentials) || confirmed {
+		t.Fatalf("confirmation with a wrong password = %v, %v", confirmed, err)
+	}
+	confirmed, err := confirmEmail(verificationToken, "integration-password", verificationNow)
 	if err != nil || !confirmed {
 		t.Fatalf("confirm pending user = %v, %v", confirmed, err)
 	}
-	confirmed, err = confirmEmail(verificationToken, verificationNow)
+	confirmed, err = confirmEmail(verificationToken, "integration-password", verificationNow)
 	if err != nil || confirmed {
 		t.Fatalf("reused confirmation link = %v, %v", confirmed, err)
 	}
@@ -477,6 +480,24 @@ func runBlockedOnUser(t *testing.T, db *sqlx.DB, userID int, operations ...func(
 		t.Fatal("concurrent requests did not finish: deadlock?")
 	}
 	return results
+}
+
+// afterFirstWaits starts an operation once another one of runBlockedOnUser
+// waits for the user. PostgreSQL hands a row lock to waiting transactions in
+// the order they arrived, so the other operation gets the user first.
+func afterFirstWaits(db *sqlx.DB, operation func() error) func() error {
+	return func() error {
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			waiting, err := countWaitingForUser(context.Background(), db)
+			if err != nil {
+				return err
+			}
+			if waiting > 0 {
+				return operation()
+			}
+		}
+		return errors.New("the first operation never waited for the user lock")
+	}
 }
 
 // TestPostgresRevokingSessionsCoversPendingSignIns checks every place that
@@ -924,29 +945,12 @@ func TestPostgresPasswordChangeRacesPasswordReset(t *testing.T) {
 				wasReset, err = resetPasswordWithToken(token, resetHash, time.Now())
 				return err
 			}
-			// PostgreSQL hands a row lock to waiting transactions in the order
-			// they arrived, so the second operation starts once the first waits.
-			second := func(operation func() error) func() error {
-				return func() error {
-					for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-						waiting, err := countWaitingForUser(context.Background(), db)
-						if err != nil {
-							return err
-						}
-						if waiting > 0 {
-							return operation()
-						}
-					}
-					return errors.New("the first operation never waited for the user lock")
-				}
-			}
-
 			var changeErr, resetErr error
 			if first == "change" {
-				results := runBlockedOnUser(t, db, user.id, change, second(reset))
+				results := runBlockedOnUser(t, db, user.id, change, afterFirstWaits(db, reset))
 				changeErr, resetErr = results[0], results[1]
 			} else {
-				results := runBlockedOnUser(t, db, user.id, second(change), reset)
+				results := runBlockedOnUser(t, db, user.id, afterFirstWaits(db, change), reset)
 				changeErr, resetErr = results[0], results[1]
 			}
 			if resetErr != nil {
@@ -974,6 +978,59 @@ func TestPostgresPasswordChangeRacesPasswordReset(t *testing.T) {
 			}
 			if open := countIntegrationRows(t, db, `SELECT COUNT(*) FROM passwordresets WHERE done = 0`); open != 0 {
 				t.Errorf("%d reset links are still open", open)
+			}
+		})
+	}
+}
+
+// A confirmation that overlaps the cleanup either keeps the user or finds the
+// registration gone; it never confirms a deleted user or deletes a confirmed one.
+func TestPostgresConfirmationRacesCleanup(t *testing.T) {
+	for _, first := range []string{"confirmation", "cleanup"} {
+		t.Run(first+" first", func(t *testing.T) {
+			db := openTwoFactorDatabase(t, 4)
+			token, tokenHash, err := newVerificationToken()
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			if err := createUnverifiedUserWithAccount("Late", "late@example.com", "late-user", twoFactorTestIntegrationHash(t), "EN", tokenHash, now); err != nil {
+				t.Fatal(err)
+			}
+			userID := 0
+			if err := db.Get(&userID, `UPDATE users SET created_at = NOW() - INTERVAL '3 days' WHERE username = 'late-user' RETURNING id`); err != nil {
+				t.Fatal(err)
+			}
+
+			var confirmed bool
+			confirm := func() (err error) {
+				confirmed, err = confirmEmail(token, twoFactorIntegrationPassword, now)
+				return err
+			}
+			cleanup := func() error { return DeleteUnverifiedUsers(context.Background()) }
+			if first == "confirmation" {
+				cleanup = afterFirstWaits(db, cleanup)
+			} else {
+				confirm = afterFirstWaits(db, confirm)
+			}
+			for _, err := range runBlockedOnUser(t, db, userID, confirm, cleanup) {
+				if err != nil {
+					t.Fatalf("operation failed (deadlock?): %v", err)
+				}
+			}
+
+			want := 0
+			if first == "confirmation" {
+				want = 1
+			}
+			if confirmed != (want == 1) {
+				t.Errorf("confirmed = %v", confirmed)
+			}
+			if users := countIntegrationRows(t, db, `SELECT COUNT(*) FROM users WHERE id = $1`, userID); users != want {
+				t.Errorf("%d users left, want %d", users, want)
+			}
+			if accounts := countIntegrationRows(t, db, `SELECT COUNT(*) FROM accounts`); accounts != want {
+				t.Errorf("%d accounts left, want %d", accounts, want)
 			}
 		})
 	}

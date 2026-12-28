@@ -12,11 +12,15 @@
   <main class="container py-5">
     <section class="auth-card surface-card">
       <div class="page-heading"><h1>{{ GetLangText "Confirm E-Mail" .Lang }}</h1></div>
-      <form action="/verify-email" method="post">
+      {{ if .Flash }}<div class="alert alert-danger" role="alert">{{ .Flash }}</div>{{ end }}
+      <p class="text-body-secondary">{{ GetLangText "Enter the password you chose when registering." .Lang }}</p>
+      <form action="/verify-email" method="post" class="vstack gap-3">
         <input type="hidden" name="_CSRF" value="{{ .Csrf }}">
         <input type="hidden" name="t" value="{{ .Token }}">
+        <div><label class="form-label" for="password">{{ GetLangText "Password" .Lang }}</label><input type="password" class="form-control" id="password" name="password" required autocomplete="current-password"></div>
         <button type="submit" class="btn btn-primary">{{ GetLangText "Confirm E-Mail" .Lang }}</button>
       </form>
+      <p class="text-body-secondary mt-3 mb-0">{{ GetLangText "If you did not register, close this page. The registration will be deleted automatically." .Lang }}</p>
     </section>
   </main>
 </body>

@@ -280,7 +280,14 @@ func DefineAuthRoutes() {
 
 	e.POST("/verify-email", func(c echo.Context) error {
 		data := c.Get("data").(*util.Data)
-		confirmed, err := confirmEmail(c.FormValue("t"), time.Now())
+		token := c.FormValue("t")
+		confirmed, err := confirmEmail(token, c.FormValue("password"), time.Now())
+		if errors.Is(err, errInvalidCredentials) {
+			c.Response().Header().Set("Cache-Control", "no-store")
+			data.Token = token
+			data.Flash = util.GetLangText("Invalid password!", data.Lang)
+			return c.Render(http.StatusUnprocessableEntity, "verify-email", data)
+		}
 		if err != nil {
 			return databaseWriteError(c, "confirm email", err)
 		}
@@ -290,7 +297,7 @@ func DefineAuthRoutes() {
 		}
 		util.Flash("E-Mail confirmed. You can now sign in.", data, 1, "", 0)
 		return c.Redirect(http.StatusSeeOther, "/login")
-	})
+	}, rateLimitMiddleware(publicRequestLimiter, confirmEmailRateLimitRules))
 
 	e.GET("/resend-verification", func(c echo.Context) error {
 		return c.Render(http.StatusOK, "resend-verification", c.Get("data").(*util.Data))

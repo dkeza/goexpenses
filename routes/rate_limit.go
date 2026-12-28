@@ -207,6 +207,21 @@ func verificationRateLimitRules(c echo.Context) []rateLimitRule {
 	}
 }
 
+// confirmEmailRateLimitRules limits password guesses for one confirmation
+// link and the password checks that a client can cause.
+func confirmEmailRateLimitRules(c echo.Context) []rateLimitRule {
+	rules := []rateLimitRule{
+		{key: rateLimitIPKey("confirm-email", c), limit: changePasswordIPRateLimit, window: changePasswordRateLimitWindow},
+	}
+	// One token can be written in several ways that decode to the same bytes,
+	// so it is counted by the hash that confirmEmail looks up. A malformed
+	// token never gets as far as a password check.
+	if tokenHash, err := hashVerificationToken(c.FormValue("t")); err == nil {
+		rules = append(rules, rateLimitRule{key: "confirm-email:token:" + tokenHash, limit: changePasswordUserRateLimit, window: changePasswordRateLimitWindow})
+	}
+	return rules
+}
+
 // twoFactorLoginRateLimitRules limits second-factor attempts per client
 // address and per user. The user comes from the server-side pending state of
 // the session, not from the form or the address, so the limit also holds

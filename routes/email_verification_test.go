@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"goexpenses/util"
+
 	"github.com/DATA-DOG/go-sqlmock"
 )
 
@@ -52,19 +54,35 @@ func TestConfirmationTokenIsSingleUseAndRejectsMalformedTokens(t *testing.T) {
 	query := regexp.QuoteMeta(`UPDATE users
 		SET email_verified = true, verification_token = NULL, verification_sent_at = NULL
 		WHERE verification_token = $1 AND email_verified = false AND verification_sent_at >= $2`)
+	passwordHash, err := util.HashPassword("registered-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectQuery := regexp.QuoteMeta(`SELECT password FROM users
+		WHERE verification_token = $1 AND email_verified = false AND verification_sent_at >= $2`)
+	expectPassword := func() {
+		mock.ExpectQuery(selectQuery).WithArgs(hash, now.Add(-verificationTokenDuration)).
+			WillReturnRows(sqlmock.NewRows([]string{"password"}).AddRow(passwordHash))
+	}
+	// A wrong password must not reach the update.
+	expectPassword()
+	if confirmed, err := confirmEmail(token, "other-password", now); !errors.Is(err, errInvalidCredentials) || confirmed {
+		t.Fatalf("wrong password = %v, %v", confirmed, err)
+	}
+	expectPassword()
 	mock.ExpectExec(query).WithArgs(hash, now.Add(-verificationTokenDuration)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	confirmed, err := confirmEmail(token, now)
+	confirmed, err := confirmEmail(token, "registered-password", now)
 	if err != nil || !confirmed {
 		t.Fatalf("confirmEmail = %v, %v", confirmed, err)
 	}
-	mock.ExpectExec(query).WithArgs(hash, now.Add(-verificationTokenDuration)).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	confirmed, err = confirmEmail(token, now)
+	mock.ExpectQuery(selectQuery).WithArgs(hash, now.Add(-verificationTokenDuration)).
+		WillReturnError(sql.ErrNoRows)
+	confirmed, err = confirmEmail(token, "registered-password", now)
 	if err != nil || confirmed {
 		t.Fatalf("reused token = %v, %v", confirmed, err)
 	}
-	confirmed, err = confirmEmail("invalid", now)
+	confirmed, err = confirmEmail("invalid", "registered-password", now)
 	if err != nil || confirmed {
 		t.Fatalf("malformed token = %v, %v", confirmed, err)
 	}
