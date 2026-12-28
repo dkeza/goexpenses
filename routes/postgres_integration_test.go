@@ -406,6 +406,19 @@ func blockUserTestContext(userID, actorID int) echo.Context {
 	return c
 }
 
+// countWaitingForUser counts this test's requests that wait for a lock on
+// users. The application name is unique to the test's schema, so tests that
+// run at the same time in the same database are not counted.
+func countWaitingForUser(ctx context.Context, db *sqlx.DB) (int, error) {
+	waiting := 0
+	err := db.GetContext(ctx, &waiting, `
+		SELECT COUNT(*) FROM pg_stat_activity
+		WHERE datname = current_database() AND pid <> pg_backend_pid()
+		  AND application_name = current_setting('application_name')
+		  AND wait_event_type = 'Lock' AND query ILIKE '%users%'`)
+	return waiting, err
+}
+
 // runBlockedOnUser makes the overlap of concurrent requests deterministic: a
 // separate transaction locks the user row, every operation is started and
 // seen waiting for that lock, and only then the lock is released so they
@@ -440,11 +453,8 @@ func runBlockedOnUser(t *testing.T, db *sqlx.DB, userID int, operations ...func(
 	}()
 
 	for {
-		waiting := 0
-		if err := db.GetContext(ctx, &waiting, `
-			SELECT COUNT(*) FROM pg_stat_activity
-			WHERE datname = current_database() AND pid <> pg_backend_pid()
-			  AND wait_event_type = 'Lock' AND query ILIKE '%users%'`); err != nil {
+		waiting, err := countWaitingForUser(ctx, db)
+		if err != nil {
 			t.Fatalf("count waiting requests: %v", err)
 		}
 		if waiting >= len(operations) {
@@ -919,11 +929,8 @@ func TestPostgresPasswordChangeRacesPasswordReset(t *testing.T) {
 			second := func(operation func() error) func() error {
 				return func() error {
 					for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-						waiting := 0
-						if err := db.Get(&waiting, `
-							SELECT COUNT(*) FROM pg_stat_activity
-							WHERE datname = current_database() AND pid <> pg_backend_pid()
-							  AND wait_event_type = 'Lock' AND query ILIKE '%users%'`); err != nil {
+						waiting, err := countWaitingForUser(context.Background(), db)
+						if err != nil {
 							return err
 						}
 						if waiting > 0 {
