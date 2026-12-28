@@ -233,3 +233,56 @@ func TestLoginLimitDoesNotLockOutUserFromOtherAddress(t *testing.T) {
 		t.Fatalf("user from another address = %d, want allowed", status)
 	}
 }
+
+func TestRateLimitClientGroupsIPv6Networks(t *testing.T) {
+	tests := map[string]string{
+		"203.0.113.9":           "203.0.113.9",
+		"::ffff:203.0.113.9":    "203.0.113.9",
+		"2001:db8:1:2::1":       "2001:db8:1:2::/64",
+		"2001:db8:1:2:a:b:c:d":  "2001:db8:1:2::/64",
+		"2001:db8:1:3::1":       "2001:db8:1:3::/64",
+		"fe80::1%eth0":          "fe80::/64",
+		"not an address at all": "not an address at all",
+	}
+	for ip, want := range tests {
+		if got := rateLimitClient(ip); got != want {
+			t.Errorf("rateLimitClient(%q) = %q, want %q", ip, got, want)
+		}
+	}
+}
+
+func TestLoginLimitCountsUserAcrossNetworks(t *testing.T) {
+	limiter := newRequestLimiter()
+	e := echo.New()
+	attempt := func(address, username string) bool {
+		form := url.Values{"username": {username}}
+		request := httptest.NewRequest(http.MethodPost, "/auth", strings.NewReader(form.Encode()))
+		request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationForm)
+		request.RemoteAddr = "[" + address + "]:4000"
+		allowed, _ := limiter.allow(time.Now(), loginRateLimitRules(e.NewContext(request, httptest.NewRecorder()))...)
+		return allowed
+	}
+
+	// New addresses in one /64 network share the low limit.
+	for i := range loginAccountRateLimit {
+		if !attempt("2001:db8:0:ffff::"+strconv.Itoa(i+1), "victim") {
+			t.Fatalf("attempt %d within the network limit was blocked", i+1)
+		}
+	}
+	if attempt("2001:db8:0:ffff::99", "victim") {
+		t.Fatal("a new address in the same /64 network passed the limit")
+	}
+
+	// New networks share the limit of the user name.
+	for i := loginAccountRateLimit; i < loginUserRateLimit; i++ {
+		if !attempt("2001:db8:1:"+strconv.Itoa(i)+"::1", "victim") {
+			t.Fatalf("attempt %d within the user limit was blocked", i+1)
+		}
+	}
+	if attempt("2001:db8:2:1::1", "victim") {
+		t.Fatal("a new network passed the limit of the user name")
+	}
+	if !attempt("2001:db8:2:1::1", "someone-else") {
+		t.Fatal("another user was blocked")
+	}
+}

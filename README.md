@@ -9,7 +9,7 @@ The server-rendered UI uses locally bundled Bootstrap 5.3.8 assets. Custom
 colors, spacing, responsive layouts, and light/dark themes are defined in
 `static/css/main.css`; no frontend build step is required.
 
-Requires Go 1.27.3 or newer.
+Requires Go 1.27.5 or newer.
 
 Build and installation
 
@@ -122,13 +122,15 @@ browser-permission protections. HSTS is enabled whenever secure cookies are
 enabled, and is therefore omitted only in explicitly insecure local development.
 
 Public authentication endpoints are protected by in-memory sliding-window rate
-limits per client IP and normalized account identifier. Login allows 30 attempts
-per IP and 5 per user name in 15 minutes; password reset allows 10 per IP and 3
-per e-mail address per hour; registration allows 5 per IP and 3 per submitted
-user name or e-mail address per hour. A successful login clears the user-name
-limit. Registration conflicts use the same response as successful registration
-so they do not expose existing user names or e-mail addresses. Limits reset when
-the application process restarts.
+limits per client IP and normalized account identifier. All addresses of an IPv6
+/64 network count as one IP. Login allows 30 attempts per IP, 5 per user name
+from one IP and 100 per user name from all IPs in 15 minutes; changing a password
+allows 30 per IP and 10 per signed-in user in 15 minutes; password reset allows
+10 per IP and 3 per e-mail address per hour; registration allows 5 per IP and 3
+per submitted user name or e-mail address per hour. A successful login clears
+the limit for that user name and IP. Registration conflicts use the same
+response as successful registration so they do not expose existing user names or
+e-mail addresses. Limits reset when the application process restarts.
 
 Start binary exe
 
