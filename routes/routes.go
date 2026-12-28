@@ -34,9 +34,15 @@ func MainRoute() {
 		if supportedLanguage(l) {
 			if data.Lang != l {
 				data.Lang = l
-				sql := `UPDATE sessions SET lang = $1 WHERE uuid = $2`
-				if _, err := database.Db.Exec(sql, l, data.CookieId); err != nil {
-					return databaseWriteError(c, "update session language", err)
+				stored, err := data.EnsureSession()
+				if err != nil {
+					return databaseWriteError(c, "start session", err)
+				}
+				if stored {
+					sql := `UPDATE sessions SET lang = $1 WHERE uuid = $2`
+					if _, err := database.Db.Exec(sql, l, data.CookieId); err != nil {
+						return databaseWriteError(c, "update session language", err)
+					}
 				}
 
 				if data.Username != "" {
@@ -86,6 +92,9 @@ func DefineRoutes() {
 		return func(c echo.Context) error {
 
 			uuid := c.Get("_id").(string)
+			if uuid == "" {
+				return c.Redirect(http.StatusSeeOther, "/login")
+			}
 
 			session := util.Session{}
 			sql := `SELECT id, uuid, user_id FROM sessions WHERE uuid = $1`

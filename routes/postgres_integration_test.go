@@ -409,16 +409,16 @@ func blockUserTestContext(userID, actorID int) echo.Context {
 	return c
 }
 
-// countWaitingForUser counts this test's requests that wait for a lock on
-// users. The application name is unique to the test's schema, so tests that
+// countWaitingFor counts this test's requests that wait for a lock in a query
+// that names table. The application name is unique to the test's schema, so tests that
 // run at the same time in the same database are not counted.
-func countWaitingForUser(ctx context.Context, db *sqlx.DB) (int, error) {
+func countWaitingFor(ctx context.Context, db *sqlx.DB, table string) (int, error) {
 	waiting := 0
 	err := db.GetContext(ctx, &waiting, `
 		SELECT COUNT(*) FROM pg_stat_activity
 		WHERE datname = current_database() AND pid <> pg_backend_pid()
 		  AND application_name = current_setting('application_name')
-		  AND wait_event_type = 'Lock' AND query ILIKE '%users%'`)
+		  AND wait_event_type = 'Lock' AND query ILIKE '%' || $1 || '%'`, table)
 	return waiting, err
 }
 
@@ -456,7 +456,7 @@ func runBlockedOnUser(t *testing.T, db *sqlx.DB, userID int, operations ...func(
 	}()
 
 	for {
-		waiting, err := countWaitingForUser(ctx, db)
+		waiting, err := countWaitingFor(ctx, db, "users")
 		if err != nil {
 			t.Fatalf("count waiting requests: %v", err)
 		}
@@ -488,7 +488,7 @@ func runBlockedOnUser(t *testing.T, db *sqlx.DB, userID int, operations ...func(
 func afterFirstWaits(db *sqlx.DB, operation func() error) func() error {
 	return func() error {
 		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			waiting, err := countWaitingForUser(context.Background(), db)
+			waiting, err := countWaitingFor(context.Background(), db, "users")
 			if err != nil {
 				return err
 			}
@@ -1031,6 +1031,73 @@ func TestPostgresConfirmationRacesCleanup(t *testing.T) {
 			}
 			if accounts := countIntegrationRows(t, db, `SELECT COUNT(*) FROM accounts`); accounts != want {
 				t.Errorf("%d accounts left, want %d", accounts, want)
+			}
+		})
+	}
+}
+
+// The cleanup can delete a visitor's session after the sign-in request has
+// loaded it. The sign-in then starts a new session instead of failing.
+func TestPostgresSignInSurvivesSessionCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		twoFactor bool
+	}{{"with two-factor authentication", true}, {"without two-factor authentication", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openTwoFactorDatabase(t, 4)
+			user := createTwoFactorIntegrationUser(t, db, "slow-user")
+			if !tc.twoFactor {
+				if _, err := db.Exec(removeTwoFactorQuery, user.id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := db.Exec(`INSERT INTO sessions (uuid, created_at) VALUES ('old-visitor', NOW() - INTERVAL '26 hours')`); err != nil {
+				t.Fatal(err)
+			}
+			verified, err := authenticateUser("slow-user", twoFactorIntegrationPassword)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			cleanup, err := db.BeginTxx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup.Rollback()
+			if _, err := cleanup.Exec(`DELETE FROM sessions WHERE uuid = 'old-visitor'`); err != nil {
+				t.Fatal(err)
+			}
+			var start loginStart
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				start, err = beginLogin("old-visitor", verified)
+				done <- err
+			}()
+			for waiting := 0; waiting == 0; time.Sleep(20 * time.Millisecond) {
+				if waiting, err = countWaitingFor(ctx, db, "sessions"); err != nil {
+					t.Fatalf("wait for the sign-in to reach the session: %v", err)
+				}
+			}
+			if err := cleanup.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("sign-in during the cleanup: %v", err)
+			}
+
+			if start.Pending != tc.twoFactor {
+				t.Errorf("pending = %v", start.Pending)
+			}
+			want := `user_id = $2 AND pending_2fa_user_id IS NULL`
+			if tc.twoFactor {
+				want = `user_id = 0 AND pending_2fa_user_id = $2 AND pending_2fa_at IS NOT NULL`
+			}
+			if countIntegrationRows(t, db, `SELECT COUNT(*) FROM sessions WHERE uuid = $1 AND `+want, start.TokenHash, user.id) != 1 ||
+				countIntegrationRows(t, db, `SELECT COUNT(*) FROM sessions`) != 1 {
+				t.Error("the sign-in did not leave exactly its own session")
 			}
 		})
 	}

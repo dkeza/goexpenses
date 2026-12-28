@@ -234,6 +234,7 @@ func TestBeginLoginRollsBackWhenSessionIsGone(t *testing.T) {
 	fx.mock.ExpectQuery(regexp.QuoteMeta(lockLoginUserQuery)).WithArgs(twoFactorTestUser).
 		WillReturnRows(sqlmock.NewRows([]string{"password", "totp_enabled_at"}).AddRow("verified-hash", time.Now()))
 	fx.expectExec(rotatePendingSessionQuery, 0, sqlmock.AnyArg(), sqlmock.AnyArg(), twoFactorTestUser, twoFactorTestSession)
+	fx.mock.ExpectExec(regexp.QuoteMeta(insertPendingSessionQuery)).WillReturnError(errors.New("database failure"))
 	fx.mock.ExpectRollback()
 	if start, err := beginLogin(twoFactorTestSession, loginTestUser()); err == nil || start.Token != "" {
 		t.Fatalf("login start = %+v, %v; want an error and no token", start, err)

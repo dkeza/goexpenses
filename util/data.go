@@ -3,21 +3,25 @@ package util
 import "time"
 
 type Data struct {
-	User        User
-	Active      string
-	CookieId    string
-	Username    string
-	Incomesum   string
-	Incomesume  string
-	Saldo       string
-	Saldoe      string
-	Expensesum  string
-	Expensesume string
-	Lang        string
-	Csrf        string
-	CSPNonce    string
-	Token       string
-	LoginNext   string
+	User   User
+	Active string
+	// CookieId is the hash of the session token, or "" without a session.
+	CookieId string
+	// StartSession creates a session for a visitor who has none; it sets
+	// CookieId. See EnsureSession.
+	StartSession func() error
+	Username     string
+	Incomesum    string
+	Incomesume   string
+	Saldo        string
+	Saldoe       string
+	Expensesum   string
+	Expensesume  string
+	Lang         string
+	Csrf         string
+	CSPNonce     string
+	Token        string
+	LoginNext    string
 	// HideThirdPartyScripts keeps analytics and ads off pages whose URL
 	// carries a secret token.
 	HideThirdPartyScripts bool
@@ -46,6 +50,18 @@ type Data struct {
 	Expenses           []Expense
 	ExpensesAdd        []Expense
 	Incomes            []Income
+}
+
+// EnsureSession creates a session if the request has none and reports whether
+// there is one to store values in. Pages are shown without a session, so that
+// visits by bots do not fill the database.
+func (data *Data) EnsureSession() (bool, error) {
+	if data.CookieId == "" && data.StartSession != nil {
+		if err := data.StartSession(); err != nil {
+			return false, err
+		}
+	}
+	return data.CookieId != "", nil
 }
 
 // PostFilterView is the posts list filter as the filter form and the filter

@@ -74,7 +74,7 @@ func CheckCookie(next echo.HandlerFunc) echo.HandlerFunc {
 		data := new(util.Data)
 		data.CSPNonce, _ = c.Get(cspNonceContextKey).(string)
 
-		session, sessionHash, err := getOrCreateSession(c)
+		session, sessionHash, err := loadSession(c)
 		if err != nil {
 			return databaseReadError(c, "load session", "could not load session", err)
 		}
@@ -106,6 +106,7 @@ func CheckCookie(next echo.HandlerFunc) echo.HandlerFunc {
 
 		c.Set("_id", sessionHash)
 		data.CookieId = sessionHash
+		data.StartSession = func() error { return routes.StartVisitorSession(c) }
 		if session.User_id > 0 {
 			user := util.User{}
 			sql := `SELECT id, name, username, email, default_accounts_id, lang, is_admin FROM users WHERE id = $1 AND email_verified = true AND blocked_at IS NULL`
@@ -179,36 +180,27 @@ func CheckCookie(next echo.HandlerFunc) echo.HandlerFunc {
 	}
 }
 
-func getOrCreateSession(c echo.Context) (util.Session, string, error) {
-	session := util.Session{}
-	sessionHash := ""
-
-	if cookie, err := c.Cookie(util.SessionCookieName); err == nil {
-		if tokenHash, err := util.HashSessionToken(cookie.Value); err == nil {
-			sessionHash = tokenHash
-			query := `SELECT id, uuid, user_id, lang, message, expenses_id, last_post_description, message_success FROM sessions WHERE uuid = $1 AND created_at >= $2`
-			err = database.Db.Get(&session, query, sessionHash, time.Now().Add(-util.SessionDuration))
-			if err != nil && !errors.Is(err, stdsql.ErrNoRows) {
-				return util.Session{}, "", err
-			}
-		}
-	}
-
-	if session.Id != 0 {
-		return session, sessionHash, nil
-	}
-
-	token, tokenHash, err := util.NewSessionToken()
+// loadSession returns the session of the request's cookie and its hash. A
+// visitor without a valid session gets neither: a session is created only when
+// there is something to store in it.
+func loadSession(c echo.Context) (util.Session, string, error) {
+	cookie, err := c.Cookie(util.SessionCookieName)
 	if err != nil {
+		return util.Session{}, "", nil
+	}
+	sessionHash, err := util.HashSessionToken(cookie.Value)
+	if err != nil {
+		return util.Session{}, "", nil
+	}
+	session := util.Session{}
+	query := `SELECT id, uuid, user_id, lang, message, expenses_id, last_post_description, message_success FROM sessions WHERE uuid = $1 AND created_at >= $2`
+	if err := database.Db.Get(&session, query, sessionHash, time.Now().Add(-util.SessionDuration)); err != nil {
+		if errors.Is(err, stdsql.ErrNoRows) {
+			return util.Session{}, "", nil
+		}
 		return util.Session{}, "", err
 	}
-	query := `INSERT INTO sessions (uuid) VALUES ($1)`
-	if _, err := database.Db.Exec(query, tokenHash); err != nil {
-		return util.Session{}, "", err
-	}
-	c.SetCookie(util.NewSessionCookie(token))
-
-	return util.Session{}, tokenHash, nil
+	return session, sessionHash, nil
 }
 
 // selectCurrentAccount sets the user's role on the selected account. A user

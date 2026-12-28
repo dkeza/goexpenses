@@ -56,7 +56,7 @@ func servePostsPage(t *testing.T, target string) *httptest.ResponseRecorder {
 	t.Cleanup(func() { E, Auth = previousEcho, previousAuth })
 	E.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			data := &util.Data{}
+			data := &util.Data{CookieId: "session-hash"}
 			data.User.Id = 3
 			data.User.Default_accounts_id = 7
 			c.Set("data", data)
