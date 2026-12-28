@@ -166,9 +166,13 @@ WHERE lower(btrim(username)) = 'keza' AND email_verified = true;
 Registration never grants admin access. The panel refuses to block or delete admin
 accounts, and every admin request checks the role stored in the database.
 
-New registrations require E-Mail confirmation before sign-in. Confirmation links
-expire after 24 hours and can be requested again from the sign-in page, at most
-once every 15 minutes per unconfirmed account. Existing accounts remain verified
+New registrations require E-Mail confirmation before sign-in. Confirming needs
+the link and the password chosen at registration, so the owner of an address
+cannot activate an account that someone else registered with it. Confirmation
+links expire after 24 hours and can be requested again from the sign-in page, at
+most once every 15 minutes per unconfirmed account. Registrations not confirmed
+within 48 hours are deleted by a daily job at 05:10 and at startup, which frees
+the user name and the address. Blocked users are kept. Existing accounts remain verified
 when upgrading to schema version 20. Configure working SMTP delivery and a public
 `HOST` so new users can receive and open their confirmation links.
 

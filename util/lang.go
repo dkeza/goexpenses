@@ -69,6 +69,7 @@ func init() {
 	AppLang["Actor"] = LangText{"Izvršio", "Извршио", "Ausgeführt von"}
 	AppLang["Recent problems"] = LangText{"Nedavni problemi", "Недавни проблеми", "Letzte Probleme"}
 	AppLang["exchange_rate"] = LangText{"Kursna lista", "Курсна листа", "Wechselkurs"}
+	AppLang["unverified_cleanup"] = LangText{"Brisanje nepotvrđenih naloga", "Брисање непотврђених налога", "Unbestätigte Konten löschen"}
 	AppLang["session_cleanup"] = LangText{"Brisanje sesija", "Брисање сесија", "Sitzungen bereinigen"}
 	AppLang["email"] = LangText{"Mejl", "Мејл", "E-Mail"}
 	AppLang["auth_login"] = LangText{"Prijava", "Пријава", "Anmeldung"}
@@ -193,6 +194,9 @@ func init() {
 	AppLang["Confirm your E-Mail"] = LangText{"Potvrdite E-Mail adresu", "Потврдите Е-Пошту", "Bestätigen Sie Ihre E-Mail-Adresse"}
 	AppLang["Click this link to confirm your E-Mail:"] = LangText{"Kliknite na link da potvrdite E-Mail adresu:", "Кликните на линк да потврдите Е-Пошту:", "Klicken Sie auf diesen Link, um Ihre E-Mail-Adresse zu bestätigen:"}
 	AppLang["Confirm E-Mail"] = LangText{"Potvrdi E-Mail", "Потврди Е-Пошту", "E-Mail bestätigen"}
+	AppLang["Enter the password you chose when registering."] = LangText{"Unesite lozinku koju ste izabrali pri registraciji.", "Унесите лозинку коју сте изабрали при регистрацији.", "Geben Sie das Kennwort ein, das Sie bei der Registrierung gewählt haben."}
+	AppLang["If you did not register, close this page. The registration will be deleted automatically."] = LangText{"Ako se niste registrovali, zatvorite ovu stranicu. Registracija će biti automatski obrisana.", "Ако се нисте регистровали, затворите ову страницу. Регистрација ће бити аутоматски обрисана.", "Wenn Sie sich nicht registriert haben, schließen Sie diese Seite. Die Registrierung wird automatisch gelöscht."}
+	AppLang["If you did not register, ignore this e-mail."] = LangText{"Ako se niste registrovali, zanemarite ovu poruku.", "Ако се нисте регистровали, занемарите ову поруку.", "Wenn Sie sich nicht registriert haben, ignorieren Sie diese E-Mail."}
 	AppLang["Resend confirmation link"] = LangText{"Ponovo pošalji link za potvrdu", "Поново пошаљи линк за потврду", "Bestätigungslink erneut senden"}
 	AppLang["Send confirmation link"] = LangText{"Pošalji link za potvrdu", "Пошаљи линк за потврду", "Bestätigungslink senden"}
 	AppLang["If the E-Mail address is awaiting verification, a confirmation link has been sent."] = LangText{"Ako E-Mail adresa čeka potvrdu, poslali smo link za potvrdu.", "Ако Е-Пошта чека потврду, послали смо линк за потврду.", "Falls die E-Mail-Adresse auf Bestätigung wartet, wurde ein Bestätigungslink gesendet."}

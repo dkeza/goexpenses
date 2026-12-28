@@ -201,6 +201,7 @@ func runApplication(ctx context.Context) error {
 	}
 	jobScheduler := startBackgroundScheduler(ctx, jobLocation, []backgroundJob{
 		{name: "delete old sessions", hour: 5, run: util.DeleteOldSessions},
+		{name: "delete unverified users", hour: 5, minute: 10, run: routes.DeleteUnverifiedUsers},
 		{
 			name:        "refresh exchange rates",
 			hour:        7,

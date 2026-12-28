@@ -136,11 +136,14 @@ func TestPostgresRegistrationLoginAndPost(t *testing.T) {
 	if err != nil || !valid {
 		t.Fatalf("fresh confirmation link = %v, %v", valid, err)
 	}
-	confirmed, err := confirmEmail(verificationToken, verificationNow)
+	if confirmed, err := confirmEmail(verificationToken, "someone-elses-password", verificationNow); !errors.Is(err, errInvalidCredentials) || confirmed {
+		t.Fatalf("confirmation with a wrong password = %v, %v", confirmed, err)
+	}
+	confirmed, err := confirmEmail(verificationToken, "integration-password", verificationNow)
 	if err != nil || !confirmed {
 		t.Fatalf("confirm pending user = %v, %v", confirmed, err)
 	}
-	confirmed, err = confirmEmail(verificationToken, verificationNow)
+	confirmed, err = confirmEmail(verificationToken, "integration-password", verificationNow)
 	if err != nil || confirmed {
 		t.Fatalf("reused confirmation link = %v, %v", confirmed, err)
 	}
