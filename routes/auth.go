@@ -114,6 +114,10 @@ func setSessionCookie(c echo.Context, token, tokenHash string) {
 
 func rotateSession(c echo.Context, userID int) error {
 	currentHash, _ := c.Get("_id").(string)
+	if currentHash == "" && userID == 0 {
+		// A visitor without a session has nothing to sign out of.
+		return nil
+	}
 	token, tokenHash, err := rotateSessionTx(database.Db, currentHash, userID)
 	if errors.Is(err, errRecordNotFound) && userID == 0 {
 		// A password reset also revokes a session that was waiting for this
@@ -326,8 +330,10 @@ func DefineAuthRoutes() {
 		user, err := authenticateUser(username, password)
 		start := loginStart{}
 		if err == nil {
-			sessionHash, _ := c.Get("_id").(string)
-			start, err = beginLogin(sessionHash, user)
+			sessionHash := ""
+			if sessionHash, err = currentOrNewSession(c); err == nil {
+				start, err = beginLogin(sessionHash, user)
+			}
 		}
 		if errors.Is(err, errInvalidCredentials) {
 			util.Flash(`Unknown user or invalid password!`, data, 0, "", 0)

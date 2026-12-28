@@ -113,6 +113,12 @@ Exchange-rate refreshes run daily at 07:00 and expired sessions are removed at
 observe application cancellation, and finish before the database connection is
 closed during graceful shutdown.
 
+A session is stored only when there is something to keep in it: a sign-in, a
+message for the next page, or a language chosen before signing in. Plain visits
+write nothing to the database, and one client can start at most 100 sessions an
+hour without signing in. Sessions of signed-in users last 30 days; those of other
+visitors are removed by the daily job once they are a day old.
+
 Session cookies are secure by default. Set `COOKIE_SECURE=false` (or
 `cookiesecure=false` in `goexpenses.ini`) only for local development over HTTP.
 
