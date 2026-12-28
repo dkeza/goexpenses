@@ -171,8 +171,10 @@ the link and the password chosen at registration, so the owner of an address
 cannot activate an account that someone else registered with it. Confirmation
 links expire after 24 hours and can be requested again from the sign-in page, at
 most once every 15 minutes per unconfirmed account. Registrations not confirmed
-within 48 hours are deleted by a daily job at 05:10 and at startup, which frees
-the user name and the address. Blocked users are kept. Existing accounts remain verified
+within 48 hours are deleted by a job at startup and daily at 05:10, so usually 48
+to 72 hours after registering. That frees the user name and the address, and any
+confirmation link stops working even if it is less than 24 hours old. Blocked
+users, administrators, members of shared accounts and users with records are kept. Existing accounts remain verified
 when upgrading to schema version 20. Configure working SMTP delivery and a public
 `HOST` so new users can receive and open their confirmation links.
 

@@ -47,6 +47,47 @@ func TestHTTPConfirmingEmailNeedsRegistrationPassword(t *testing.T) {
 	client.login(user)
 }
 
+func TestHTTPConfirmingEmailLimitsAttempts(t *testing.T) {
+	server, db := startTestApp(t)
+	user := createTestUser(t, db, "guessed")
+	token, tokenHash, err := util.NewPasswordResetToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE users SET email_verified = false, verification_token = $1, verification_sent_at = NOW() WHERE id = $2`, tokenHash, user.id); err != nil {
+		t.Fatal(err)
+	}
+	client := newTestClient(t, server)
+	client.get("/")
+
+	// The decoder skips line breaks, so each of these is the same token.
+	for i := range 11 {
+		written := token[:i+1] + strings.Repeat("\n", i) + token[i+1:]
+		want := http.StatusUnprocessableEntity
+		if i == 10 {
+			want = http.StatusTooManyRequests
+		}
+		if response := client.post("/verify-email", url.Values{"t": {written}, "password": {"wrong-password-1"}}); response.status != want {
+			t.Fatalf("guess %d = %d, want %d", i+1, response.status, want)
+		}
+	}
+
+	// 10 attempts are counted for this client; 20 more links reach its limit.
+	for i := range 21 {
+		other, _, err := util.NewPasswordResetToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := http.StatusSeeOther
+		if i == 20 {
+			want = http.StatusTooManyRequests
+		}
+		if response := client.post("/verify-email", url.Values{"t": {other}, "password": {"wrong-password-1"}}); response.status != want {
+			t.Fatalf("link %d = %d, want %d", i+1, response.status, want)
+		}
+	}
+}
+
 func TestDeleteUnverifiedUsers(t *testing.T) {
 	_, db := startTestApp(t)
 	setUp := func(username, change string) testUser {
@@ -60,8 +101,22 @@ func TestDeleteUnverifiedUsers(t *testing.T) {
 	expired := setUp("expired", `email_verified = false, verification_sent_at = NOW(), `+old)
 	withRecords := setUp("with-records", `email_verified = false, `+old)
 	createTestRecords(t, db, withRecords, "kept")
+	onlyExpense := setUp("only-expense", `email_verified = false, `+old)
+	onlyIncome := setUp("only-income", `email_verified = false, `+old)
+	soleOwner := setUp("sole-owner", `email_verified = false, `+old)
+	member := setUp("member", old)
+	for query, args := range map[string][]any{
+		`INSERT INTO expenses (description, accounts_id, p_id) VALUES ('e', $1, 'only-expense')`: {onlyExpense.accountID},
+		`INSERT INTO incomes (description, accounts_id, p_id) VALUES ('i', $1, 'only-income')`:   {onlyIncome.accountID},
+		`INSERT INTO accountsusers (accounts_id, users_id, role) VALUES ($1, $2, 'viewer')`:      {soleOwner.accountID, member.id},
+	} {
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
 	kept := []testUser{
-		withRecords,
+		withRecords, onlyExpense, onlyIncome, soleOwner,
+		setUp("admin", `email_verified = false, is_admin = true, `+old),
 		setUp("recent", `email_verified = false`),
 		setUp("verified", old),
 		setUp("blocked", `email_verified = false, blocked_at = NOW(), `+old),
@@ -82,7 +137,7 @@ func TestDeleteUnverifiedUsers(t *testing.T) {
 		t.Error("the expired registration or its account was kept")
 	}
 	for _, user := range kept {
-		if countRows(t, db, `SELECT COUNT(*) FROM users u JOIN accountsusers au ON au.users_id = u.id JOIN accounts a ON a.id = au.accounts_id WHERE u.id = $1`, user.id) != 1 {
+		if countRows(t, db, `SELECT COUNT(*) FROM users u JOIN accountsusers au ON au.users_id = u.id JOIN accounts a ON a.id = au.accounts_id WHERE u.id = $1 AND a.id = $2 AND au.role = 'owner'`, user.id, user.accountID) != 1 {
 			t.Errorf("user %q or their account was deleted", user.username)
 		}
 	}

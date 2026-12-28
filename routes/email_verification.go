@@ -130,7 +130,9 @@ func sendVerificationEmail(recipient, token, lang string) {
 // DeleteUnverifiedUsers removes registrations that were not confirmed within
 // 48 hours, so nobody can hold on to a user name or someone else's address.
 // The age counts from the registration: requesting a new link does not extend
-// it. Blocked users stay blocked, and a user with any records is left alone.
+// it. Blocked users stay blocked. A user with any records or in a shared account
+// is left alone: registering creates neither, and a shared account could lose
+// its only owner.
 func DeleteUnverifiedUsers(ctx context.Context) error {
 	deleted := 0
 	err := runTransaction(database.Db, func(tx *sqlx.Tx) error {
@@ -138,6 +140,10 @@ func DeleteUnverifiedUsers(ctx context.Context) error {
 		if err := tx.SelectContext(ctx, &userIDs, `SELECT u.id FROM users u
 			WHERE u.email_verified = false AND u.blocked_at IS NULL AND u.is_admin = false
 			  AND u.created_at < NOW() - INTERVAL '48 hours'
+			  AND NOT EXISTS (
+				SELECT 1 FROM accountsusers au
+				JOIN accountsusers other ON other.accounts_id = au.accounts_id AND other.users_id <> au.users_id
+				WHERE au.users_id = u.id)
 			  AND NOT EXISTS (
 				SELECT 1 FROM accountsusers au WHERE au.users_id = u.id AND (
 					EXISTS (SELECT 1 FROM posts WHERE accounts_id = au.accounts_id)
