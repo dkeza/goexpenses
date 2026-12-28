@@ -191,11 +191,16 @@ func TestRateLimitBackURL(t *testing.T) {
 		"/auth":     "/login",
 		"/register": "/register",
 		"/reset":    "/reset",
+		// A visitor with a reset link has no current password to enter.
+		"/changepassword": "/reset",
 	}
 	for path, want := range tests {
-		if got := rateLimitBackURL(path); got != want {
+		if got := rateLimitBackURL(path, false); got != want {
 			t.Errorf("rateLimitBackURL(%q) = %q, want %q", path, got, want)
 		}
+	}
+	if got := rateLimitBackURL("/changepassword", true); got != "/changepassword" {
+		t.Errorf("signed-in back URL = %q, want /changepassword", got)
 	}
 }
 

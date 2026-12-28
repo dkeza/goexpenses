@@ -86,6 +86,10 @@ func passwordResetTokenValid(token string, now time.Time) (bool, error) {
 	return reset.Id != 0, nil
 }
 
+// resetPasswordWithToken sets a new password and spends the reset token. It
+// locks the user before the token, like createPasswordReset and
+// changeOwnPassword, so they cannot deadlock. The token is therefore first
+// read without a lock to find the user, and checked again once locked.
 func resetPasswordWithToken(token, passwordHash string, now time.Time) (bool, error) {
 	tokenHash, err := util.HashPasswordResetToken(token)
 	if err != nil {
@@ -99,7 +103,7 @@ func resetPasswordWithToken(token, passwordHash string, now time.Time) (bool, er
 	defer tx.Rollback()
 
 	reset := util.PasswordReset{}
-	query := `SELECT id, email FROM passwordresets WHERE token = $1 AND created_at >= $2 AND done = 0 FOR UPDATE`
+	query := `SELECT id, email FROM passwordresets WHERE token = $1 AND created_at >= $2 AND done = 0`
 	if err = tx.Get(&reset, query, tokenHash, now.Add(-passwordResetDuration)); err != nil {
 		if errors.Is(err, stdsql.ErrNoRows) {
 			return false, nil
@@ -108,7 +112,7 @@ func resetPasswordWithToken(token, passwordHash string, now time.Time) (bool, er
 	}
 
 	user := util.User{}
-	query = `SELECT id FROM users WHERE email = $1 AND blocked_at IS NULL`
+	query = `SELECT id FROM users WHERE email = $1 AND blocked_at IS NULL FOR UPDATE`
 	if err = tx.Get(&user, query, reset.Email); err != nil {
 		if errors.Is(err, stdsql.ErrNoRows) {
 			return false, nil
@@ -116,8 +120,10 @@ func resetPasswordWithToken(token, passwordHash string, now time.Time) (bool, er
 		return false, err
 	}
 
-	query = `UPDATE passwordresets SET done = 1 WHERE token = $1 AND done = 0`
-	result, err := tx.Exec(query, tokenHash)
+	// This update locks the token and changes no row if it was spent or revoked
+	// in the meantime.
+	query = `UPDATE passwordresets SET done = 1 WHERE token = $1 AND created_at >= $2 AND done = 0`
+	result, err := tx.Exec(query, tokenHash, now.Add(-passwordResetDuration))
 	if err != nil {
 		return false, err
 	}

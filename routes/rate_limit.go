@@ -243,7 +243,7 @@ func rateLimitMiddleware(limiter *requestLimiter, rules func(echo.Context) []rat
 				c.Response().Header().Set("Retry-After", strconv.Itoa(seconds))
 				if data, ok := c.Get("data").(*util.Data); ok && c.Echo().Renderer != nil {
 					data.RateLimitRetryAfter = seconds
-					data.RateLimitBackURL = rateLimitBackURL(c.Path())
+					data.RateLimitBackURL = rateLimitBackURL(c.Path(), data.User.Id != 0)
 					return c.Render(http.StatusTooManyRequests, "rate-limit", data)
 				}
 				return echo.NewHTTPError(http.StatusTooManyRequests, "too many requests; please try again later")
@@ -253,13 +253,17 @@ func rateLimitMiddleware(limiter *requestLimiter, rules func(echo.Context) []rat
 	}
 }
 
-func rateLimitBackURL(path string) string {
+func rateLimitBackURL(path string, signedIn bool) string {
 	switch path {
 	case "/register":
 		return "/register"
 	case "/resend-verification":
 		return "/resend-verification"
 	case "/changepassword":
+		// Without a sign-in the form is only usable from the e-mailed link.
+		if !signedIn {
+			return "/reset"
+		}
 		return "/changepassword"
 	case "/reset":
 		return "/reset"

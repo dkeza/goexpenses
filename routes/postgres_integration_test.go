@@ -883,3 +883,91 @@ func TestPostgresOldPasswordSignInRacesPasswordReset(t *testing.T) {
 		})
 	}
 }
+
+// Changing a password and resetting it by link lock the user before the reset
+// token, so running them together cannot deadlock. Whichever gets the user
+// first wins and the other one is refused.
+func TestPostgresPasswordChangeRacesPasswordReset(t *testing.T) {
+	const changedPassword, resetPassword = "changed-password-1", "reset-password-1"
+	for _, first := range []string{"change", "reset"} {
+		t.Run(first+" first", func(t *testing.T) {
+			db := openTwoFactorDatabase(t, 4)
+			user := createTwoFactorIntegrationUser(t, db, "racing-user")
+			if _, err := db.Exec(`INSERT INTO sessions (uuid, user_id) VALUES ('current-session', $1)`, user.id); err != nil {
+				t.Fatal(err)
+			}
+			token := addPasswordResetToken(t, db, "racing-user@example.com")
+			changedHash, err := util.HashPassword(changedPassword)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resetHash, err := util.HashPassword(resetPassword)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var wasReset bool
+			change := func() error {
+				return changeOwnPassword(user.id, twoFactorIntegrationPassword, changedHash, "current-session")
+			}
+			reset := func() (err error) {
+				wasReset, err = resetPasswordWithToken(token, resetHash, time.Now())
+				return err
+			}
+			// PostgreSQL hands a row lock to waiting transactions in the order
+			// they arrived, so the second operation starts once the first waits.
+			second := func(operation func() error) func() error {
+				return func() error {
+					for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+						waiting := 0
+						if err := db.Get(&waiting, `
+							SELECT COUNT(*) FROM pg_stat_activity
+							WHERE datname = current_database() AND pid <> pg_backend_pid()
+							  AND wait_event_type = 'Lock' AND query ILIKE '%users%'`); err != nil {
+							return err
+						}
+						if waiting > 0 {
+							return operation()
+						}
+					}
+					return errors.New("the first operation never waited for the user lock")
+				}
+			}
+
+			var changeErr, resetErr error
+			if first == "change" {
+				results := runBlockedOnUser(t, db, user.id, change, second(reset))
+				changeErr, resetErr = results[0], results[1]
+			} else {
+				results := runBlockedOnUser(t, db, user.id, second(change), reset)
+				changeErr, resetErr = results[0], results[1]
+			}
+			if resetErr != nil {
+				t.Fatalf("password reset failed (deadlock?): %v", resetErr)
+			}
+			want := changedPassword
+			if first == "change" {
+				if changeErr != nil {
+					t.Fatalf("password change failed (deadlock?): %v", changeErr)
+				}
+				if wasReset {
+					t.Error("a reset link revoked by the password change was accepted")
+				}
+			} else {
+				want = resetPassword
+				if !errors.Is(changeErr, errInvalidCredentials) {
+					t.Fatalf("password change after the reset = %v, want errInvalidCredentials", changeErr)
+				}
+				if !wasReset {
+					t.Error("the reset link was refused")
+				}
+			}
+			if _, err := authenticateUser("racing-user", want); err != nil {
+				t.Errorf("sign-in with the winning password: %v", err)
+			}
+			if open := countIntegrationRows(t, db, `SELECT COUNT(*) FROM passwordresets WHERE done = 0`); open != 0 {
+				t.Errorf("%d reset links are still open", open)
+			}
+		})
+	}
+}
